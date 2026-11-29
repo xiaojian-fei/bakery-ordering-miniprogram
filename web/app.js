@@ -65,23 +65,58 @@ function buildClient(session) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(envelope)
       });
-      if (response.status === 401) onSessionLost();
+      if (response.status === 401) onSessionLost('登录状态已失效，请重新登录');
       return response.json();
     }
   });
 }
 
 let losing = false;
-function onSessionLost() {
+/**
+ * 会话失效处理。
+ *
+ * 同一个浏览器只有一份会话 Cookie，另一个标签页登录别的账号会把当前会话覆盖掉。
+ * 这里先确认服务端现状：仍是同一个账号就不打断用户；换成了别的账号就明确告知并回到登录页。
+ */
+async function onSessionLost(reason) {
   if (losing || !state.session?.authenticated) return;
   losing = true;
-  state.session = { authenticated: false };
-  state.api = null;
-  state.cartCount = 0;
-  toast('登录状态已失效，请重新登录', 'error');
-  render();
-  setTimeout(() => { losing = false; }, 500);
+  try {
+    const response = await fetch('/api/session', { credentials: 'same-origin' });
+    const session = await response.json();
+    if (session.authenticated && state.session.openid && session.openid !== state.session.openid) {
+      ctx.forceLogout(`账号已在其它标签页切换为「${session.username || '其他账号'}」，请重新登录`);
+      return;
+    }
+    if (session.authenticated) return;  // 会话其实还在，交给这次请求自己报错
+    ctx.forceLogout(reason || '登录状态已失效，请重新登录');
+  } catch (_) {
+    ctx.forceLogout(reason || '网络异常，请重新登录');
+  } finally {
+    setTimeout(() => { losing = false; }, 500);
+  }
 }
+
+// 切回标签页时校验一次会话：账号被其它标签页换掉的话，立刻回到登录页。
+let lastIdentityCheck = 0;
+async function validateSessionOnFocus() {
+  if (!state.session?.authenticated) return;
+  const now = Date.now();
+  if (now - lastIdentityCheck < 1000) return;
+  lastIdentityCheck = now;
+  try {
+    const response = await fetch('/api/session', { credentials: 'same-origin' });
+    const session = await response.json();
+    if (!session.authenticated) return ctx.forceLogout('登录状态已失效，请重新登录');
+    if (state.session.openid && session.openid !== state.session.openid) {
+      ctx.forceLogout(`账号已在其它标签页切换为「${session.username || '其他账号'}」，请重新登录`);
+    }
+  } catch (_) { /* 离线时不做处理 */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') validateSessionOnFocus();
+});
+window.addEventListener('focus', validateSessionOnFocus);
 
 const ctx = {
   get api() { return state.api; },

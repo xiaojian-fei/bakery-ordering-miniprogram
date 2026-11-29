@@ -224,7 +224,12 @@ async function checkout(ctx, mount) {
   // 上次结算如果中断在这里，先让用户确认，再决定是否开新的结算。
   let draft = null;
   try { draft = await ctx.recovery().checkout.inspect(); }
-  catch (error) { toast(error.message || '本机草稿不可读', 'error'); }
+  catch (error) {
+    // 身份类错误由全局会话处理；只提示草稿本身的问题
+    if (!['UNAUTHENTICATED', 'SESSION_CHANGED', 'FORBIDDEN', 'CHECKOUT_IDENTITY_MISMATCH'].includes(error.code)) {
+      toast(error.message || '本机草稿不可读', 'error');
+    }
+  }
   if (draft) {
     submitLocked = true;
     mount.appendChild(draftBanner(ctx, draft, () => checkout(ctx, mount)));

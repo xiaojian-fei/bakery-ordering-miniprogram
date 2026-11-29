@@ -446,6 +446,24 @@ async function main() {
     check('顾客被重定向离开店铺管理', !blocked.hash.startsWith('#/owner'), blocked.hash);
     check('顾客导航不含店铺管理', !/店铺管理/.test(blocked.nav), blocked.nav);
 
+    // 11. 同一浏览器另一个标签页换了账号：本页应回到登录页并说明原因
+    const switched = await evaluate(cdp, `(async () => {
+      // 模拟另一个标签页登录店主（同源 Cookie 会被覆盖）
+      await fetch('/api/login', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: ${JSON.stringify(OWNER_USERNAME)} , password: ${JSON.stringify(OWNER_PASSWORD)} })
+      });
+      await new Promise(r => setTimeout(r, 1200));   // 越过身份校验的节流窗口
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+      await __waitFor(() => document.querySelector('.auth form'), 10000);
+      return { text: __text() };
+    })()`);
+    check('账号被其它标签页切换后回到登录页',
+      /登录/.test(switched.text) && /注册顾客账号/.test(switched.text), switched.text.slice(0, 120));
+    check('提示说明了是账号被切换', /其它标签页切换/.test(switched.text), switched.text.slice(0, 200));
+
     const errors = cdp.consoleErrors.filter(text => text && !/favicon/i.test(text));
     check('全程没有前端异常', errors.length === 0, errors.slice(0, 3));
     cdp.close();
