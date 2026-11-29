@@ -11,6 +11,27 @@ import { createBrowserStorage } from './storage.js';
 
 const state = { session: null, api: null, cartCount: 0, loading: false };
 const CHECKOUT_NAMESPACE = 'bakery.checkout.v1';
+const ROLE_KEY = 'bakery.activeRole';
+
+/**
+ * 多角色标签页支持。
+ *
+ * 每个标签页在 sessionStorage 里记住自己的角色（customer / staff / owner），并在同源请求上
+ * 通过 X-Active-Role 声明它。服务端据此选择该角色专属的 Cookie，于是同一浏览器打开三个标签页
+ * 就能同时登录三个角色，而且令牌仍然只存在 HttpOnly Cookie 里，页面脚本拿不到原文。
+ *
+ * sessionStorage 是"每个标签页一份"的，所以互不干扰。
+ */
+const nativeFetch = window.fetch.bind(window);
+window.fetch = (input, init = {}) => {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  const sameOrigin = url.startsWith('/') || url.startsWith(location.origin);
+  const role = sessionStorage.getItem(ROLE_KEY);
+  if (!sameOrigin || !role) return nativeFetch(input, init);
+  const headers = new Headers(init.headers || {});
+  headers.set('X-Active-Role', role);
+  return nativeFetch(input, { ...init, headers });
+};
 // 恢复模块的存储由浏览器提供；不可用时读写会抛错并被映射成存储错误提示。
 const storage = createBrowserStorage();
 
@@ -181,6 +202,7 @@ const ctx = {
   async login(username, password) {
     const { status, body } = await postJson('/api/login', { username, password });
     if (status !== 200) throw new Error(apiError(body, '登录失败'));
+    if (body.role) sessionStorage.setItem(ROLE_KEY, body.role);
     state.session = { ...body, expiresAt: body.expiresAt };
     await ctx.refreshSession();
     return state.session;
@@ -188,12 +210,14 @@ const ctx = {
   async register(username, password) {
     const { status, body } = await postJson('/api/register', { username, password });
     if (status !== 201) throw new Error(apiError(body, '注册失败'));
+    if (body.role) sessionStorage.setItem(ROLE_KEY, body.role);
     await ctx.refreshSession();
     return state.session;
   },
   /** 服务端已经注销（例如改密后强制重新登录）时清空本地状态并回到登录页。 */
   forceLogout(message) {
     Promise.resolve(storage.clearNamespace(CHECKOUT_NAMESPACE)).catch(() => {});
+    sessionStorage.removeItem(ROLE_KEY);
     state.session = { authenticated: false };
     state.api = null;
     state.cartCount = 0;
@@ -203,7 +227,8 @@ const ctx = {
   },
   async logout() {
     await postJson('/api/logout', {});
-    // 退出时清掉本机草稿，避免下一位使用者看到上一位的结算意图。
+    // 先让服务端按本标签页的角色注销，再清本地角色与草稿
+    sessionStorage.removeItem(ROLE_KEY);
     try { await storage.clearNamespace(CHECKOUT_NAMESPACE); } catch (_) { /* 存储不可用时忽略 */ }
     state.session = { authenticated: false };
     state.api = null;

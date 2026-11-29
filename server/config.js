@@ -46,6 +46,9 @@ function loadConfig(env = process.env, overrides = {}) {
     secureCookies: env.SECURE_COOKIES === '1',
     cookieName: 'bakery_sid',
     staffCookieName: 'bakery_staff',
+    // 同一浏览器多标签页各登录一个角色：标签页用 X-Active-Role 声明角色，
+    // 服务端据此选择该角色对应的 Cookie。置 0 可退回"一个浏览器一份会话"。
+    allowRoleTabs: env.ALLOW_ROLE_TABS !== '0',
     log: (...args) => console.log(...args),
     ...overrides
   };

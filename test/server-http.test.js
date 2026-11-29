@@ -34,13 +34,16 @@ async function boot() {
 }
 
 class Session {
-  constructor(base) { this.base = base; this.cookies = new Map(); }
+  constructor(base) { this.base = base; this.cookies = new Map(); this.role = null; }
+  /** 共享同一个 Cookie 罐、但声明自己角色的"另一个标签页" */
+  tab(role) { const scoped = new Session(this.base); scoped.cookies = this.cookies; scoped.role = role; return scoped; }
   async request(method, pathname, body, headers = {}) {
     const response = await fetch(this.base + pathname, {
       method,
       headers: {
         ...(body ? { 'Content-Type': 'application/json' } : {}),
         ...(this.cookies.size ? { Cookie: [...this.cookies].map(([k, v]) => k + '=' + v).join('; ') } : {}),
+        ...(this.role ? { 'X-Active-Role': this.role } : {}),
         ...headers
       },
       body: body ? JSON.stringify(body) : undefined
@@ -272,6 +275,50 @@ test('网页端 HTTP：两个顾客的订单互不可见，顾客也不能用员
     const bobCatalog = await bob.action('catalog.list');
     assert.ok(bobCatalog.body.data.items.length >= 1);
     assert.equal(typeof bobCatalog.body.data.items[0].available, 'number');
+  } finally { await app.close(); }
+});
+
+test('网页端 HTTP：同一浏览器三个标签页可同时登录三个角色', async () => {
+  const app = await boot();
+  try {
+    const browser = new Session(app.base);   // 一份 Cookie = 一个浏览器
+    await browser.request('POST', '/api/register', { username: 'multibuyer', password: 'multipass1234' });
+    const ownerTab = browser.tab('owner');
+    await ownerTab.request('POST', '/api/login', { username: 'owner', password: OWNER_PASSWORD });
+    const created = await ownerTab.request('POST', '/api/staff', { username: 'multiworker', password: 'workerpass123' });
+    assert.equal(created.status, 201);
+    const staffTab = browser.tab('staff');
+    const staffLogin = await staffTab.request('POST', '/api/login', { username: 'multiworker', password: 'workerpass123' });
+    assert.equal(staffLogin.status, 200);
+
+    const customerTab = browser.tab('customer');
+    const identities = {
+      customer: (await customerTab.request('GET', '/api/session')).body,
+      staff: (await staffTab.request('GET', '/api/session')).body,
+      owner: (await ownerTab.request('GET', '/api/session')).body,
+      none: (await browser.request('GET', '/api/session')).body
+    };
+    assert.equal(identities.customer.username, 'multibuyer');
+    assert.equal(identities.staff.username, 'multiworker');
+    assert.equal(identities.staff.staffRole, 'staff');
+    assert.equal(identities.owner.staffRole, 'owner');
+    // 不声明角色时用默认 Cookie，内容是最后一次登录的账号（这里最后登录的是店员）
+    assert.equal(identities.none.username, 'multiworker', '不声明角色时回退到默认 Cookie');
+
+    // 各标签页的权限互不串味
+    const now = Date.now();
+    const range = { startAt: now - 86400000, endAt: now };
+    assert.equal((await customerTab.action('statistics.summary', range)).status, 403);
+    assert.equal((await staffTab.action('statistics.summary', range)).status, 403);
+    assert.equal((await ownerTab.action('statistics.summary', range)).body.success, true);
+    assert.equal((await staffTab.action('orders.list', { manage: true })).body.success, true);
+    assert.equal((await customerTab.action('orders.list', { manage: true })).status, 403);
+
+    // 顾客标签页退出，不影响另外两个标签页
+    await customerTab.request('POST', '/api/logout', {});
+    assert.equal((await customerTab.request('GET', '/api/session')).body.authenticated, false);
+    assert.equal((await staffTab.request('GET', '/api/session')).body.username, 'multiworker');
+    assert.equal((await ownerTab.request('GET', '/api/session')).body.username, 'owner');
   } finally { await app.close(); }
 });
 

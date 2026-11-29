@@ -446,23 +446,30 @@ async function main() {
     check('顾客被重定向离开店铺管理', !blocked.hash.startsWith('#/owner'), blocked.hash);
     check('顾客导航不含店铺管理', !/店铺管理/.test(blocked.nav), blocked.nav);
 
-    // 11. 同一浏览器另一个标签页换了账号：本页应回到登录页并说明原因
-    const switched = await evaluate(cdp, `(async () => {
-      // 模拟另一个标签页登录店主（同源 Cookie 会被覆盖）
+    // 11. 同一浏览器多标签页：另一个标签页登录别的角色，不影响本页
+    const multiRole = await evaluate(cdp, `(async () => {
+      const myRole = sessionStorage.getItem('bakery.activeRole');
+      const before = await (await fetch('/api/session')).json();
+      // 模拟"另一个标签页"登录店主：同源 Cookie 里会多出店主那份会话
       await fetch('/api/login', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: ${JSON.stringify(OWNER_USERNAME)} , password: ${JSON.stringify(OWNER_PASSWORD)} })
+        body: JSON.stringify({ username: ${JSON.stringify(OWNER_USERNAME)}, password: ${JSON.stringify(OWNER_PASSWORD)} })
       });
-      await new Promise(r => setTimeout(r, 1200));   // 越过身份校验的节流窗口
-      document.dispatchEvent(new Event('visibilitychange'));
-      window.dispatchEvent(new Event('focus'));
-      await __waitFor(() => document.querySelector('.auth form'), 10000);
-      return { text: __text() };
+      const stillMine = await (await fetch('/api/session')).json();
+      // 本页临时声明为店主角色，应当切换成店主
+      sessionStorage.setItem('bakery.activeRole', 'owner');
+      const asOwner = await (await fetch('/api/session')).json();
+      sessionStorage.setItem('bakery.activeRole', myRole);
+      const back = await (await fetch('/api/session')).json();
+      return { myRole, before, stillMine, asOwner, back };
     })()`);
-    check('账号被其它标签页切换后回到登录页',
-      /登录/.test(switched.text) && /注册顾客账号/.test(switched.text), switched.text.slice(0, 120));
-    check('提示说明了是账号被切换', /其它标签页切换/.test(switched.text), switched.text.slice(0, 200));
+    check('多角色：别的标签页登录后本页身份不变',
+      multiRole.myRole === 'customer' && multiRole.stillMine.username === multiRole.before.username, multiRole.stillMine);
+    check('多角色：声明为本页角色后仍可切到别的角色',
+      multiRole.asOwner.staffRole === 'owner', multiRole.asOwner);
+    check('多角色：切回原角色后身份恢复',
+      multiRole.back.username === multiRole.before.username, multiRole.back);
 
     const errors = cdp.consoleErrors.filter(text => text && !/favicon/i.test(text));
     check('全程没有前端异常', errors.length === 0, errors.slice(0, 3));
