@@ -54,7 +54,10 @@ export async function render(ctx, mount) {
       const pending = await ctx.recovery().fulfillment.inspect();
       if (pending) box.prepend(pendingBanner(pending));
     } catch (error) {
-      if (error.code !== 'INVALID_FULFILLMENT_RECORD') toast(error.message || '本机草稿不可读', 'error');
+      // 身份类错误由全局会话处理（会回到登录页），这里不再弹重复提示
+      if (!['INVALID_FULFILLMENT_RECORD', 'UNAUTHENTICATED', 'SESSION_CHANGED', 'FORBIDDEN'].includes(error.code)) {
+        toast(error.message || '本机草稿不可读', 'error');
+      }
     }
   }
 

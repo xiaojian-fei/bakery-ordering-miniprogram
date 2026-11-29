@@ -101,25 +101,35 @@ class SessionStore {
     });
   }
 
-  cookie(token, expiresAt) {
-    return serializeCookie(this.cookieName, token, {
+  // role 为空时用默认 Cookie 名；有 role 时按角色分开存，实现"同一浏览器多标签页多角色"。
+  static nameFor(base, role) {
+    return role ? `${base}_${role}` : base;
+  }
+
+  sessionCookieName(role = null) { return SessionStore.nameFor(this.cookieName, role); }
+  staffSessionCookieName(role = null) { return SessionStore.nameFor(this.staffCookieName, role); }
+
+  cookie(token, expiresAt, role = null) {
+    return serializeCookie(SessionStore.nameFor(this.cookieName, role), token, {
       maxAge: Math.max(1, Math.floor((expiresAt - this.clock()) / 1000)), secure: this.secure
     });
   }
 
-  clearCookie() {
-    return serializeCookie(this.cookieName, '', { maxAge: 0, secure: this.secure });
+  clearCookie(role = null) {
+    return serializeCookie(SessionStore.nameFor(this.cookieName, role), '', { maxAge: 0, secure: this.secure });
   }
 
   // 员工令牌同样只走 HttpOnly Cookie，页面脚本读不到令牌原文。
-  staffCookie(token, expiresAt) {
-    return serializeCookie(this.staffCookieName, token, {
+  staffCookie(token, expiresAt, role = null) {
+    return serializeCookie(SessionStore.nameFor(this.staffCookieName, role), token, {
       maxAge: Math.max(1, Math.floor((expiresAt - this.clock()) / 1000)), secure: this.secure
     });
   }
 
-  clearStaffCookie() {
-    return serializeCookie(this.staffCookieName, '', { maxAge: 0, secure: this.secure });
+  clearStaffCookie(role = null) {
+    return serializeCookie(SessionStore.nameFor(this.staffCookieName, role), '', {
+      maxAge: 0, secure: this.secure
+    });
   }
 }
 

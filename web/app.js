@@ -11,6 +11,27 @@ import { createBrowserStorage } from './storage.js';
 
 const state = { session: null, api: null, cartCount: 0, loading: false };
 const CHECKOUT_NAMESPACE = 'bakery.checkout.v1';
+const ROLE_KEY = 'bakery.activeRole';
+
+/**
+ * 多角色标签页支持。
+ *
+ * 每个标签页在 sessionStorage 里记住自己的角色（customer / staff / owner），并在同源请求上
+ * 通过 X-Active-Role 声明它。服务端据此选择该角色专属的 Cookie，于是同一浏览器打开三个标签页
+ * 就能同时登录三个角色，而且令牌仍然只存在 HttpOnly Cookie 里，页面脚本拿不到原文。
+ *
+ * sessionStorage 是"每个标签页一份"的，所以互不干扰。
+ */
+const nativeFetch = window.fetch.bind(window);
+window.fetch = (input, init = {}) => {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  const sameOrigin = url.startsWith('/') || url.startsWith(location.origin);
+  const role = sessionStorage.getItem(ROLE_KEY);
+  if (!sameOrigin || !role) return nativeFetch(input, init);
+  const headers = new Headers(init.headers || {});
+  headers.set('X-Active-Role', role);
+  return nativeFetch(input, { ...init, headers });
+};
 // 恢复模块的存储由浏览器提供；不可用时读写会抛错并被映射成存储错误提示。
 const storage = createBrowserStorage();
 
@@ -65,23 +86,58 @@ function buildClient(session) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(envelope)
       });
-      if (response.status === 401) onSessionLost();
+      if (response.status === 401) onSessionLost('登录状态已失效，请重新登录');
       return response.json();
     }
   });
 }
 
 let losing = false;
-function onSessionLost() {
+/**
+ * 会话失效处理。
+ *
+ * 同一个浏览器只有一份会话 Cookie，另一个标签页登录别的账号会把当前会话覆盖掉。
+ * 这里先确认服务端现状：仍是同一个账号就不打断用户；换成了别的账号就明确告知并回到登录页。
+ */
+async function onSessionLost(reason) {
   if (losing || !state.session?.authenticated) return;
   losing = true;
-  state.session = { authenticated: false };
-  state.api = null;
-  state.cartCount = 0;
-  toast('登录状态已失效，请重新登录', 'error');
-  render();
-  setTimeout(() => { losing = false; }, 500);
+  try {
+    const response = await fetch('/api/session', { credentials: 'same-origin' });
+    const session = await response.json();
+    if (session.authenticated && state.session.openid && session.openid !== state.session.openid) {
+      ctx.forceLogout(`账号已在其它标签页切换为「${session.username || '其他账号'}」，请重新登录`);
+      return;
+    }
+    if (session.authenticated) return;  // 会话其实还在，交给这次请求自己报错
+    ctx.forceLogout(reason || '登录状态已失效，请重新登录');
+  } catch (_) {
+    ctx.forceLogout(reason || '网络异常，请重新登录');
+  } finally {
+    setTimeout(() => { losing = false; }, 500);
+  }
 }
+
+// 切回标签页时校验一次会话：账号被其它标签页换掉的话，立刻回到登录页。
+let lastIdentityCheck = 0;
+async function validateSessionOnFocus() {
+  if (!state.session?.authenticated) return;
+  const now = Date.now();
+  if (now - lastIdentityCheck < 1000) return;
+  lastIdentityCheck = now;
+  try {
+    const response = await fetch('/api/session', { credentials: 'same-origin' });
+    const session = await response.json();
+    if (!session.authenticated) return ctx.forceLogout('登录状态已失效，请重新登录');
+    if (state.session.openid && session.openid !== state.session.openid) {
+      ctx.forceLogout(`账号已在其它标签页切换为「${session.username || '其他账号'}」，请重新登录`);
+    }
+  } catch (_) { /* 离线时不做处理 */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') validateSessionOnFocus();
+});
+window.addEventListener('focus', validateSessionOnFocus);
 
 const ctx = {
   get api() { return state.api; },
@@ -146,6 +202,7 @@ const ctx = {
   async login(username, password) {
     const { status, body } = await postJson('/api/login', { username, password });
     if (status !== 200) throw new Error(apiError(body, '登录失败'));
+    if (body.role) sessionStorage.setItem(ROLE_KEY, body.role);
     state.session = { ...body, expiresAt: body.expiresAt };
     await ctx.refreshSession();
     return state.session;
@@ -153,12 +210,14 @@ const ctx = {
   async register(username, password) {
     const { status, body } = await postJson('/api/register', { username, password });
     if (status !== 201) throw new Error(apiError(body, '注册失败'));
+    if (body.role) sessionStorage.setItem(ROLE_KEY, body.role);
     await ctx.refreshSession();
     return state.session;
   },
   /** 服务端已经注销（例如改密后强制重新登录）时清空本地状态并回到登录页。 */
   forceLogout(message) {
     Promise.resolve(storage.clearNamespace(CHECKOUT_NAMESPACE)).catch(() => {});
+    sessionStorage.removeItem(ROLE_KEY);
     state.session = { authenticated: false };
     state.api = null;
     state.cartCount = 0;
@@ -168,7 +227,8 @@ const ctx = {
   },
   async logout() {
     await postJson('/api/logout', {});
-    // 退出时清掉本机草稿，避免下一位使用者看到上一位的结算意图。
+    // 先让服务端按本标签页的角色注销，再清本地角色与草稿
+    sessionStorage.removeItem(ROLE_KEY);
     try { await storage.clearNamespace(CHECKOUT_NAMESPACE); } catch (_) { /* 存储不可用时忽略 */ }
     state.session = { authenticated: false };
     state.api = null;

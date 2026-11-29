@@ -127,11 +127,27 @@ function createHttpServer({ config, application, accounts, sessions, repository,
     if (entry.count > max) throw new HttpError(429, 'TOO_MANY_ATTEMPTS', '尝试次数过多，请稍后再试');
   }
 
+  // 允许标签页声明的角色，仅限这三种；其它值一律忽略。
+  const ACTIVE_ROLES = new Set(['customer', 'staff', 'owner']);
+
+  /**
+   * 解析会话。
+   *
+   * 默认用浏览器里那份 Cookie（一个浏览器一个账号）。
+   * 如果请求带了 X-Active-Role 且服务端允许多角色标签页，则优先用该角色专属的 Cookie，
+   * 这样同一浏览器的多个标签页可以各登录一个角色，令牌仍然只存在于 HttpOnly Cookie 里。
+   */
   async function context(req) {
     const cookies = parseCookies(req.headers.cookie);
-    const token = cookies[config.cookieName];
+    const declared = req.headers['x-active-role'];
+    const role = config.allowRoleTabs && typeof declared === 'string' && ACTIVE_ROLES.has(declared)
+      ? declared : null;
+    // 标签页声明了角色就只用该角色自己的 Cookie，绝不回退到默认 Cookie：
+    // 否则会把另一个角色的员工令牌借给这个标签页，服务端一比对 openid 就判 UNAUTHENTICATED。
+    const token = role ? cookies[sessions.sessionCookieName(role)] : cookies[config.cookieName];
+    const staffToken = role ? cookies[sessions.staffSessionCookieName(role)] : cookies[config.staffCookieName];
     const session = await sessions.resolve(token);
-    return { cookies, token, session, staffToken: cookies[config.staffCookieName] };
+    return { cookies, token, session, staffToken, role };
   }
 
   async function requireSession(req) {
@@ -230,7 +246,10 @@ function createHttpServer({ config, application, accounts, sessions, repository,
       const account = await accounts.register({ username: body.username, password: body.password });
       const session = await sessions.create(account.openid, { userAgent: req.headers['user-agent'] || '' });
       return sendJson(res, 201, { authenticated: true, openid: account.openid, username: account.username,
-        role: account.role, staffRole: null }, [sessions.cookie(session.token, session.expiresAt)]);
+        role: account.role, staffRole: null }, [
+        sessions.cookie(session.token, session.expiresAt, account.role),
+        sessions.cookie(session.token, session.expiresAt)
+      ]);
     }
     if (pathname === '/api/login') {
       throttle(req, 'login', config.authRateLimit, config.authRateWindowMs);
@@ -238,8 +257,15 @@ function createHttpServer({ config, application, accounts, sessions, repository,
       const result = await accounts.login({
         username: body.username, password: body.password, userAgent: req.headers['user-agent'] || ''
       });
-      const cookies = [sessions.cookie(result.session.token, result.session.expiresAt)];
-      if (result.staffToken) cookies.push(sessions.staffCookie(result.staffToken, result.staffExpiresAt));
+      // 角色专属 Cookie 供多标签页各用各的；默认 Cookie 兼容单标签页与旧行为
+      const cookies = [
+        sessions.cookie(result.session.token, result.session.expiresAt, result.role),
+        sessions.cookie(result.session.token, result.session.expiresAt)
+      ];
+      if (result.staffToken) {
+        cookies.push(sessions.staffCookie(result.staffToken, result.staffExpiresAt, result.role));
+        cookies.push(sessions.staffCookie(result.staffToken, result.staffExpiresAt));
+      }
       return sendJson(res, 200, {
         authenticated: true, openid: result.openid, username: result.username,
         role: result.role, staffRole: result.staffToken ? result.role : null
@@ -248,8 +274,10 @@ function createHttpServer({ config, application, accounts, sessions, repository,
     if (pathname === '/api/logout') {
       const ctx = await context(req);
       await accounts.logout({ token: ctx.token, staffToken: ctx.staffToken, openid: ctx.session?.openid });
-      return sendJson(res, 200, { authenticated: false },
-        [sessions.clearCookie(), sessions.clearStaffCookie()]);
+      return sendJson(res, 200, { authenticated: false }, [
+        sessions.clearCookie(ctx.role), sessions.clearCookie(),
+        sessions.clearStaffCookie(ctx.role), sessions.clearStaffCookie()
+      ]);
     }
     if (pathname === '/api/password') {
       throttle(req, 'password', config.authRateLimit, config.authRateWindowMs);
@@ -263,7 +291,8 @@ function createHttpServer({ config, application, accounts, sessions, repository,
       });
       // 员工改密后旧员工会话已失效，这里顺手清掉 Cookie，页面引导重新登录
       const cookies = result.reauthRequired
-        ? [sessions.clearCookie(), sessions.clearStaffCookie()]
+        ? [sessions.clearCookie(ctx.role), sessions.clearCookie(),
+          sessions.clearStaffCookie(ctx.role), sessions.clearStaffCookie()]
         : [];
       return sendJson(res, 200, result, cookies);
     }
@@ -280,11 +309,15 @@ function createHttpServer({ config, application, accounts, sessions, repository,
       // 员工令牌只通过 HttpOnly Cookie 下发，不回显给页面脚本。
       if (body.action === 'staff.login') {
         const { token, role, expiresAt } = response.data;
-        return sendJson(res, 200, { success: true, data: { role, expiresAt } },
-          [sessions.staffCookie(token, expiresAt)]);
+        return sendJson(res, 200, { success: true, data: { role, expiresAt } }, [
+          sessions.staffCookie(token, expiresAt, role),
+          sessions.staffCookie(token, expiresAt)
+        ]);
       }
       if (body.action === 'staff.logout') {
-        return sendJson(res, 200, response, [sessions.clearStaffCookie()]);
+        return sendJson(res, 200, response, [
+          sessions.clearStaffCookie(ctx.role), sessions.clearStaffCookie()
+        ]);
       }
       return sendJson(res, 200, response);
     }

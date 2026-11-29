@@ -14,7 +14,8 @@
     "demo:core": "node scripts/demo-core.js",
     "demo:client": "node scripts/demo-client.js",
     "shots": "node scripts/screenshots.js",
-    "load": "node scripts/load-test.js"
+    "load": "node scripts/load-test.js",
+    "seed:demo": "node scripts/seed-demo.js"
   },
   "engines": {
     "node": ">=24"
