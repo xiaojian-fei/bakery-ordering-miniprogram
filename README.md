@@ -38,7 +38,24 @@ OWNER_USERNAME=owner OWNER_PASSWORD='你的强密码123' npm start
 OWNER_PASSWORD='你的店主密码' npm run seed:demo
 ```
 
-分镜与讲解要点见 [`docs/演示脚本.md`](docs/演示脚本.md)。
+脚本会打印 5 张不同状态的订单、自取核销码与统计数字，按 `docs/演示视频脚本-5分钟.md`
+的分镜逐段录即可。
+
+### 同一浏览器演示三个角色
+
+不需要开三个浏览器：每个标签页在 sessionStorage 里记住自己的角色，请求时带 `X-Active-Role`
+头，服务端据此选择该角色专属的 Cookie（`bakery_sid_customer` / `bakery_sid_staff` /
+`bakery_sid_owner`），令牌仍只存在 HttpOnly Cookie 中。
+
+1. 标签页 A 用顾客账号登录；
+2. 新开标签页 B 用店员账号登录；
+3. 新开标签页 C 用店主账号登录。
+
+三个标签页互不干扰。注意：角色随标签页存在，**关闭标签页后需重新登录**；若希望退回
+“一个浏览器一个账号”，启动时设 `ALLOW_ROLE_TABS=0`。
+
+分镜与讲解要点见 [`docs/演示脚本.md`](docs/演示脚本.md) 与
+[`docs/演示视频脚本-5分钟.md`](docs/演示视频脚本-5分钟.md)。
 
 ## 功能
 
