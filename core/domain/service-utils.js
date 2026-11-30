@@ -4,10 +4,17 @@ const { ensure } = require('./errors');
 const { validId } = require('./pricing');
 
 const digest = value => createHash('sha256').update(value).digest('hex');
+const MEDIA_PATH = /^(\/uploads\/[0-9a-f]{32}\.(png|jpg|webp)|cloud:\/\/[A-Za-z0-9._/-]{1,200})$/;
 function text(value, label, max = 200, empty = false) {
   ensure(typeof value === 'string' && value.length <= max && (empty || value.trim()),
     'INVALID_REQUEST', label + '不合法');
   return value.trim();
+}
+function mediaPath(value, label, empty = false) {
+  const cleaned = text(value, label, 1000, empty);
+  if (empty && cleaned === '') return '';
+  ensure(MEDIA_PATH.test(cleaned) && !cleaned.includes('..'), 'INVALID_REQUEST', label + '路径不合法');
+  return cleaned;
 }
 function version(value, minimum = 0) {
   ensure(Number.isSafeInteger(value) && value >= minimum && value < Number.MAX_SAFE_INTEGER,
@@ -70,4 +77,4 @@ async function collect(tx, table, filters) {
   }
 }
 
-module.exports = { digest, text, version, id, once, page, collect };
+module.exports = { digest, text, mediaPath, version, id, once, page, collect };

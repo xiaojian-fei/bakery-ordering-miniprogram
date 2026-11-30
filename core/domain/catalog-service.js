@@ -3,7 +3,7 @@ const { ensure } = require('./errors');
 const { requireCustomer, requireRole } = require('./auth');
 const { requireMoney } = require('./pricing');
 const { validateInventory } = require('./inventory');
-const { id, text, version, once, page } = require('./service-utils');
+const { id, text, mediaPath, version, once, page } = require('./service-utils');
 
 function productView(product, managed = false) {
   validateInventory(product);
@@ -50,7 +50,7 @@ class CatalogService {
     const normalized = { productId: id(input.productId), expectedVersion: version(input.expectedVersion),
       name: text(input.name, '商品名称', 100), priceCents: requireMoney(input.priceCents, '商品价格', 1),
       desc: text(input.desc ?? '', '描述', 1000, true), category: text(input.category ?? '', '分类', 60, true),
-      image: text(input.image ?? '', '图片', 1000, true), isOnSale: input.isOnSale, isFeatured: input.isFeatured ?? false };
+      image: mediaPath(input.image ?? '', '图片', true), isOnSale: input.isOnSale, isFeatured: input.isFeatured ?? false };
     ensure(typeof normalized.isOnSale === 'boolean' && typeof normalized.isFeatured === 'boolean', 'INVALID_REQUEST', '商品标记需为布尔值');
     // 禁止悄悄忽略库存写入意图，库存必须调用InventoryService。
     ensure(!['onHand', 'reserved', 'inventoryVersion'].some(key => Object.hasOwn(input, key)),

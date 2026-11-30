@@ -2,7 +2,7 @@
 const { ensure } = require('./errors');
 const { requireCustomer, requireRole } = require('./auth');
 const { DEFAULT_SHIPPING, requireMoney } = require('./pricing');
-const { text, version, once } = require('./service-utils');
+const { text, mediaPath, version, once } = require('./service-utils');
 
 class ShopService {
   constructor(repository, { clock = Date.now } = {}) { this.repository = repository; this.clock = clock; }
@@ -27,7 +27,7 @@ class ShopService {
     const normalized = { expectedVersion: version(input.expectedVersion), name: text(input.name, '店铺名称', 100),
       phone: text(input.phone ?? '', '电话', 40, true), wechat: text(input.wechat ?? '', '联系账号', 80, true),
       address: text(input.address ?? '', '店铺地址', 300, true), deliveryNote: text(input.deliveryNote ?? '', '配送说明', 300, true),
-      banners: (input.banners || []).map(value => text(value, '轮播图片', 1000)),
+      banners: (input.banners || []).map(value => mediaPath(value, '轮播图片')),
       shipping: { northernProvinces: provinces } };
     for (const field of ['northernThresholdCents', 'otherThresholdCents', 'northernFeeCents', 'otherFeeCents']) {
       normalized.shipping[field] = requireMoney(shipping[field], '运费配置');

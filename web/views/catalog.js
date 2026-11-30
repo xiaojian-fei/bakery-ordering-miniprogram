@@ -4,8 +4,13 @@ const EMOJI = Object.freeze({
   司康: '🥯', 饼干: '🍪', 吐司: '🍞', 蛋糕: '🍰', 挞派: '🥧', 面包: '🥖'
 });
 
-const thumbOf = product => (product.image && product.image.startsWith('/uploads/')
-  ? el('div', { class: 'thumb', style: `background-image:url("${product.image}")` })
+const UPLOAD_IMAGE = /^\/uploads\/[0-9a-f]{32}\.(png|jpg|webp)$/;
+
+const thumbOf = product => (product.image && UPLOAD_IMAGE.test(product.image)
+  ? el('div', { class: 'thumb' }, el('img', {
+    src: product.image, alt: product.name || '',
+    style: 'width:100%;height:100%;object-fit:cover;display:block'
+  }))
   : el('div', { class: 'thumb' }, EMOJI[product.category] || '🥐'));
 
 async function addToCart(ctx, product, amount = 1) {
