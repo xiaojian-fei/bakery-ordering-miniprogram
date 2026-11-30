@@ -44,13 +44,15 @@ const INDEXES = Object.freeze([
   ['after_sales', [expr('status')], [expr('createdAt'), 'id']],
   ['carts', [expr('ownerOpenid')], [expr('updatedAt'), 'id']],
   ['notification_outbox', [expr('status')], [expr('nextAttemptAt'), 'id']],
-  ['order_events', [expr('orderId')], [expr('createdAt'), 'id']],
+  ['order_events', [expr('orderId')], [expr('version'), 'id']],
   ['orders', [expr('ownerOpenid')], [expr('createdAt'), 'id']],
   ['orders', [expr('status')], [expr('createdAt'), 'id']],
   ['orders', [expr('status')], [expr('expiresAt'), 'id']],
-  ['payments', [expr('ownerOpenid')], [expr('paidAt'), 'id']],
+  ['orders', [expr('status'), expr('paymentStatus')], [expr('completedAt'), 'id']],
+  ['payments', [expr('status'), expr('mode')], [expr('createdAt'), 'id']],
+  ['products', [expr('isOnSale')], ['id']],
   ['products', [expr('category')], [expr('createdAt'), 'id']],
-  ['refunds', [expr('ownerOpenid')], [expr('refundedAt'), 'id']],
+  ['refunds', [expr('status'), expr('mode')], [expr('createdAt'), 'id']],
   ['staff_sessions', [expr('openid')], [expr('expiresAt'), 'id']],
   ['users', [expr('username')], null, true],
   ['web_sessions', [expr('openid')], [expr('expiresAt'), 'id']],
@@ -71,7 +73,7 @@ const indexSql = ([table, columns, order, unique = false]) => {
     + `(${columns.join(', ')}${order ? ', ' + order.join(', ') : ''})`;
 };
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 // 建表与建索引必须幂等：每次启动都会执行。
 function applySchema(db) {

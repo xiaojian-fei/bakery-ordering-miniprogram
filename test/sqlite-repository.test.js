@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { SqliteRepository } = require('../server/db/sqlite-repository');
 const { ALL_COLLECTIONS } = require('../server/db/schema');
+const { StatisticsService } = require('../core/domain/statistics-service');
 
 const open = (seed = {}) => new SqliteRepository(seed, { file: ':memory:' });
 
@@ -161,5 +162,70 @@ test('SQLite 仓储：用户名唯一约束在数据库层生效', async () => {
     repository.transaction(tx => tx.set('users', 'u4', { openid: 'u4', username: 'alice' })),
     /UNIQUE|constraint/i
   );
+  repository.close();
+});
+
+test('SQLite 仓储：经营统计与订单时间线查询命中预期索引且结果一致', async () => {
+  const repository = open({
+    payments: {
+      pay_1: { orderId: 'o1', status: 'SUCCEEDED', mode: 'SIMULATED', amountCents: 2500, createdAt: 1000500 },
+      pay_2: { orderId: 'o2', status: 'SUCCEEDED', mode: 'SIMULATED', amountCents: 1500, createdAt: 1002000 }
+    },
+    refunds: {
+      refund_1: { orderId: 'o1', status: 'SUCCEEDED', mode: 'SIMULATED', amountCents: 500, createdAt: 1000600 }
+    },
+    orders: {
+      o1: {
+        status: 'COMPLETED', paymentStatus: 'PAID', completedAt: 1000700,
+        items: [{ productId: 'bread', name: '司康', quantity: 2 }]
+      }
+    },
+    order_events: {
+      o1_v1: { orderId: 'o1', version: 1, action: 'create', createdAt: 1000100 },
+      o1_v2: { orderId: 'o1', version: 2, action: 'pay', createdAt: 1000500 }
+    }
+  });
+
+  const stats = await new StatisticsService(repository).summary(
+    { openid: 'owner-1', role: 'owner', staffVerified: true },
+    { startAt: 1000000, endAt: 1001000 }
+  );
+  assert.equal(stats.grossCents, 2500);
+  assert.equal(stats.refundCents, 500);
+  assert.equal(stats.netCents, 2000);
+  assert.equal(stats.completedOrderCount, 1);
+
+  const planText = (sql, ...params) => repository.db
+    .prepare('EXPLAIN QUERY PLAN ' + sql).all(...params)
+    .map(row => row.detail).join(' | ');
+
+  const paymentPlan = planText(
+    "SELECT id, doc FROM \"payments\" WHERE json_extract(doc,'$.status') = ? AND json_extract(doc,'$.mode') = ? "
+    + "AND json_extract(doc,'$.createdAt') >= ? AND json_extract(doc,'$.createdAt') < ? ORDER BY id ASC LIMIT ?",
+    'SUCCEEDED', 'SIMULATED', 1000000, 1001000, 100
+  );
+  assert.match(paymentPlan, /USING INDEX ix_payments_status_mode_createdAt_id/);
+
+  const refundPlan = planText(
+    "SELECT id, doc FROM \"refunds\" WHERE json_extract(doc,'$.status') = ? AND json_extract(doc,'$.mode') = ? "
+    + "AND json_extract(doc,'$.createdAt') >= ? AND json_extract(doc,'$.createdAt') < ? ORDER BY id ASC LIMIT ?",
+    'SUCCEEDED', 'SIMULATED', 1000000, 1001000, 100
+  );
+  assert.match(refundPlan, /USING INDEX ix_refunds_status_mode_createdAt_id/);
+
+  const orderPlan = planText(
+    "SELECT id, doc FROM \"orders\" WHERE json_extract(doc,'$.status') = ? AND json_extract(doc,'$.paymentStatus') = ? "
+    + "AND json_extract(doc,'$.completedAt') >= ? AND json_extract(doc,'$.completedAt') < ? ORDER BY id ASC LIMIT ?",
+    'COMPLETED', 'PAID', 1000000, 1001000, 100
+  );
+  assert.match(orderPlan, /USING INDEX ix_orders_status_paymentStatus_completedAt_id/);
+
+  const timelinePlan = planText(
+    "SELECT id, doc FROM \"order_events\" WHERE json_extract(doc,'$.orderId') = ? "
+    + "ORDER BY json_extract(doc,'$.version') ASC, id ASC LIMIT ?",
+    'o1', 20
+  );
+  assert.match(timelinePlan, /USING INDEX ix_order_events_orderId_version_id/);
+  assert.doesNotMatch(timelinePlan, /USE TEMP B-TREE FOR ORDER BY/);
   repository.close();
 });
