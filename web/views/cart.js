@@ -25,30 +25,86 @@ async function cart(ctx, mount) {
   }
 
   const card = el('div', { class: 'card' });
+  const subtotalValue = el('span', {}, money(data.estimatedSubtotalCents));
+  const checkoutButton = data.canCheckout
+    ? el('button', { class: 'primary' }, '去结算')
+    : el('button', { class: 'primary', disabled: true, title: '请先处理库存或下架问题' }, '暂时无法结算');
+
   let version = data.version;
+  let queue = Promise.resolve();
+  let pendingCount = 0;
+  let aborted = false;
+  const lines = new Map(data.items.map(item => [item.productId, { ...item }]));
+
+  const refreshLocalSubtotal = () => {
+    let total = 0;
+    for (const line of lines.values()) {
+      total += (line.unitPriceCents || 0) * line.quantity;
+    }
+    subtotalValue.textContent = money(total);
+  };
+
+  // 将连续的增减、移除和清空操作按顺序串行化，每步使用上一步返回的新版本号，
+  // 避免同一商品或不同商品连续快速点击触发 VERSION_CONFLICT。
+  const enqueue = work => {
+    pendingCount += 1;
+    checkoutButton.disabled = true;
+    const task = queue.then(async () => {
+      if (aborted) return;
+      try {
+        const result = await work(version);
+        if (result && Number.isSafeInteger(result.version)) version = result.version;
+      } catch (error) {
+        aborted = true;
+        errorToast(error);
+      }
+    }).finally(async () => {
+      pendingCount -= 1;
+      if (pendingCount === 0) {
+        if (location.hash === '#/cart') await cart(ctx, mount);
+        else await ctx.refreshCartCount();
+      }
+    });
+    queue = task.catch(() => {});
+  };
+
+  if (data.canCheckout) {
+    checkoutButton.addEventListener('click', async () => {
+      await queue;
+      if (!aborted && lines.size > 0) ctx.navigate('#/checkout');
+    });
+  }
 
   for (const item of data.items) {
-    const value = el('span', { class: 'value' }, item.quantity);
+    const line = lines.get(item.productId);
+    const value = el('span', { class: 'value' }, line.quantity);
+    const lineTotal = el('div', { style: 'min-width:80px;text-align:right;font-weight:600' }, money(line.lineTotalCents));
     const dec = el('button', { class: 'small' }, '－');
     const inc = el('button', { class: 'small' }, '＋');
     const remove = el('button', { class: 'ghost small' }, '移除');
 
-    const apply = async quantity => {
-      try {
-        const result = await ctx.api.cart.setLine({
-          productId: item.productId, quantity, expectedVersion: version, requestId: requestId()
-        });
-        version = result.version;
-        await cart(ctx, mount);
-      } catch (error) {
-        errorToast(error);
-        await cart(ctx, mount);
+    const updateQty = nextQuantity => {
+      if (aborted || line.quantity <= 0) return;
+      if (nextQuantity > 99) { toast('单个商品最多 99 件', 'error'); return; }
+      const clamped = Math.max(0, nextQuantity);
+      if (clamped === line.quantity) return;
+      line.quantity = clamped;
+      value.textContent = clamped;
+      lineTotal.textContent = money((line.unitPriceCents || 0) * clamped);
+      if (clamped === 0) {
+        dec.disabled = true;
+        inc.disabled = true;
+        remove.disabled = true;
       }
+      refreshLocalSubtotal();
+      enqueue(currentVersion => ctx.api.cart.setLine({
+        productId: item.productId, quantity: clamped, expectedVersion: currentVersion, requestId: requestId()
+      }));
     };
 
-    dec.addEventListener('click', () => apply(item.quantity - 1));
-    more(inc, () => apply(item.quantity + 1));
-    remove.addEventListener('click', () => apply(0));
+    dec.addEventListener('click', () => updateQty(line.quantity - 1));
+    inc.addEventListener('click', () => updateQty(line.quantity + 1));
+    remove.addEventListener('click', () => updateQty(0));
 
     card.appendChild(el('div', { class: 'line-item' },
       el('div', { class: 'grow' },
@@ -57,44 +113,30 @@ async function cart(ctx, mount) {
           money(item.unitPriceCents) + ' × ' + item.quantity + '　可售 ' + item.available),
         item.issue ? el('div', { style: 'color:#a8443a;font-size:13px' }, issueText(item.issue)) : null),
       el('div', { class: 'qty' }, dec, value, inc),
-      el('div', { style: 'min-width:80px;text-align:right;font-weight:600' }, money(item.lineTotalCents)),
+      lineTotal,
       remove));
   }
 
   const clearButton = el('button', { class: 'ghost small' }, '清空购物车');
-  clearButton.addEventListener('click', async () => {
+  clearButton.addEventListener('click', () => {
+    if (aborted) return;
     clearButton.disabled = true;
-    try {
-      const result = await ctx.api.cart.clear({ expectedVersion: version, requestId: requestId() });
-      version = result.version;
+    for (const line of lines.values()) line.quantity = 0;
+    refreshLocalSubtotal();
+    enqueue(async currentVersion => {
+      const result = await ctx.api.cart.clear({ expectedVersion: currentVersion, requestId: requestId() });
       toast('购物车已清空', 'ok');
-      await cart(ctx, mount);
-    } catch (error) {
-      errorToast(error);
-    } finally {
-      clearButton.disabled = false;
-    }
+      return result;
+    });
   });
 
   mount.appendChild(card);
   mount.appendChild(el('div', { class: 'card' },
     el('div', { class: 'summary' },
-      el('div', {}, el('span', {}, '商品合计（不含运费）'), el('span', {}, money(data.estimatedSubtotalCents)))),
+      el('div', {}, el('span', {}, '商品合计（不含运费）'), subtotalValue)),
     el('div', { class: 'actions', style: 'margin-top:16px;justify-content:space-between' },
       clearButton,
-      data.canCheckout
-        ? el('button', { class: 'primary', onclick: () => ctx.navigate('#/checkout') }, '去结算')
-        : el('button', { class: 'primary', disabled: true, title: '请先处理库存或下架问题' }, '暂时无法结算'))));
-
-  function more(button, handler) {
-    let timer = null;
-    button.addEventListener('click', () => {
-      if (button.disabled) return;
-      button.disabled = true;
-      clearTimeout(timer);
-      Promise.resolve(handler()).finally(() => { timer = setTimeout(() => { button.disabled = false; }, 120); });
-    });
-  }
+      checkoutButton)));
 }
 
 const issueText = code => ({
