@@ -74,18 +74,25 @@ class SessionStore {
     if (typeof openid !== 'string' || openid.length === 0) return 0;
     const keepId = typeof keepToken === 'string' && TOKEN.test(keepToken) ? digest(keepToken) : null;
     return this.repository.transaction(async tx => {
-      const rows = await tx.query('web_sessions', {
-        filters: [{ field: 'openid', value: openid }],
-        orderBy: [{ field: 'createdAt', direction: 'asc' }], limit: 100
-      });
+      const now = this.clock();
       let revoked = 0;
-      for (const row of rows) {
-        if (row.revokedAt !== null) continue;
-        if (keepId && row._id === keepId) continue;
-        await tx.set('web_sessions', row._id, { ...row, revokedAt: this.clock() });
-        revoked += 1;
+      let after = null;
+      while (true) {
+        const rows = await tx.query('web_sessions', {
+          filters: [{ field: 'openid', value: openid }],
+          orderBy: [{ field: '_id', direction: 'asc' }],
+          after,
+          limit: 100
+        });
+        for (const row of rows) {
+          if (row.revokedAt !== null) continue;
+          if (keepId && row._id === keepId) continue;
+          await tx.set('web_sessions', row._id, { ...row, revokedAt: now });
+          revoked += 1;
+        }
+        if (rows.length < 100) return revoked;
+        after = { _id: rows.at(-1)._id };
       }
-      return revoked;
     });
   }
 

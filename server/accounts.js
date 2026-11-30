@@ -1,5 +1,5 @@
 'use strict';
-const { randomBytes } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const { ensure } = require('../core/domain/errors');
 const { hashPassword, verifyPassword, MIN_LENGTH, CUSTOMER_MIN_LENGTH } = require('../core/domain/passwords');
 
@@ -137,13 +137,30 @@ class Accounts {
     const staffAccount = STAFF_ROLES.includes(user.role);
     const table = staffAccount ? 'staff_credentials' : 'customer_credentials';
 
-    // 1) 校验当前密码（沿用在线的锁定策略）
+    // 1) 校验当前密码（与登录一致：累计失败次数并在达到阈值后锁定）
     const initial = await this.repository.transaction(tx => tx.get(table, openid));
     ensure(initial && typeof initial.passwordHash === 'string' && Number.isSafeInteger(initial.passwordVersion),
       'AUTH_FAILED', '当前密码不正确');
     ensure(!(initial.lockedUntil > now), 'AUTH_LOCKED', '失败次数过多，请稍后再试');
     const correct = await verifyPassword(currentPassword, initial.passwordHash);
-    ensure(correct, 'AUTH_FAILED', '当前密码不正确');
+    if (!correct) {
+      const outcome = await this.repository.transaction(async tx => {
+        const credential = await tx.get(table, openid);
+        ensure(credential && credential.passwordHash === initial.passwordHash,
+          'AUTH_RETRY', '账号配置已变化，请重新操作');
+        const failures = credential.lockedUntil && credential.lockedUntil <= now ? 0 : (credential.failedAttempts || 0);
+        const attempts = failures + 1;
+        const lockedUntil = attempts >= this.maxFailures ? now + this.lockMs : 0;
+        await tx.set(table, openid, {
+          ...credential, failedAttempts: attempts, lockedUntil, updatedAt: now
+        });
+        await tx.set('auth_events', 'pwd-fail-' + randomUUID(), {
+          openid, action: 'PASSWORD_CHANGE_FAILED', role: user.role, locked: lockedUntil > now, createdAt: now
+        });
+        return lockedUntil > now ? 'AUTH_LOCKED' : 'AUTH_FAILED';
+      });
+      ensure(false, outcome, outcome === 'AUTH_LOCKED' ? '失败次数过多，请稍后再试' : '当前密码不正确');
+    }
 
     // 2) 校验并计算新密码哈希（员工 12 位、顾客 8 位下限）
     const passwordHash = await hashPassword(newPassword, {

@@ -8,7 +8,7 @@ import { el, clear, pageHead, field, toast, apiError } from '../ui.js';
  */
 export async function render(ctx, mount) {
   const session = ctx.session;
-  const isStaff = Boolean(session.staffRole);
+  const isStaff = Boolean(session.staffRole) || ['staff', 'owner'].includes(session.role);
   const minLength = isStaff ? 12 : 8;
 
   const current = el('input', {

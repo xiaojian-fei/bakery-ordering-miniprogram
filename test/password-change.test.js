@@ -198,3 +198,39 @@ test('修改密码：员工账号不能把密码改到短于 12 位', async () =
     assert.equal(short.body.error.code, 'INVALID_PASSWORD');
   } finally { await app.close(); }
 });
+
+test('修改密码：连续输错当前密码累计失败次数并触发账户锁定', async () => {
+  const app = await boot();
+  try {
+    const alice = await register(app.base, 'lockalice', 'alicepass123');
+    for (let i = 0; i < 4; i += 1) {
+      const attempt = await alice.changePassword('wrong-password-' + i, 'alicepass456');
+      assert.equal(attempt.status, 401);
+      assert.equal(attempt.body.error.code, 'AUTH_FAILED');
+    }
+    const fifth = await alice.changePassword('wrong-password-4', 'alicepass456');
+    assert.equal(fifth.status, 423);
+    assert.equal(fifth.body.error.code, 'AUTH_LOCKED');
+
+    // 锁定期间即使提供正确当前密码也必须拒绝
+    const lockedOut = await alice.changePassword('alicepass123', 'alicepass456');
+    assert.equal(lockedOut.status, 423);
+    assert.equal(lockedOut.body.error.code, 'AUTH_LOCKED');
+  } finally { await app.close(); }
+});
+
+test('修改密码：超过 100 条历史会话时仍能全量撤销其它设备会话', async () => {
+  const app = await boot();
+  try {
+    const created = [];
+    for (let i = 0; i < 105; i += 1) {
+      created.push(await app.sessions.create('cus-many-sessions'));
+    }
+    const keep = created[104];
+    const revoked = await app.sessions.revokeAllFor('cus-many-sessions', { keepToken: keep.token });
+    assert.equal(revoked, 104);
+    assert.ok(await app.sessions.resolve(keep.token), '当前保留会话仍有效');
+    assert.equal(await app.sessions.resolve(created[0].token), null);
+    assert.equal(await app.sessions.resolve(created[103].token), null);
+  } finally { await app.close(); }
+});
