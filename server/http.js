@@ -22,8 +22,9 @@ const CONTENT_TYPES = Object.freeze({
   '.txt': 'text/plain; charset=utf-8'
 });
 
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const IMAGE_TYPES = Object.freeze({
-  'image/png': { ext: 'png', test: buffer => buffer.length > 8 && buffer[0] === 0x89 && buffer[1] === 0x50 },
+  'image/png': { ext: 'png', test: buffer => buffer.length > 8 && buffer.subarray(0, 8).equals(PNG_MAGIC) },
   'image/jpeg': { ext: 'jpg', test: buffer => buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff },
   'image/webp': {
     ext: 'webp',
@@ -273,6 +274,7 @@ function createHttpServer({ config, application, accounts, sessions, repository,
     }
     if (pathname === '/api/logout') {
       const ctx = await context(req);
+      await readJson(req, config.maxBodyBytes);
       await accounts.logout({ token: ctx.token, staffToken: ctx.staffToken, openid: ctx.session?.openid });
       return sendJson(res, 200, { authenticated: false }, [
         sessions.clearCookie(ctx.role), sessions.clearCookie(),
@@ -299,6 +301,9 @@ function createHttpServer({ config, application, accounts, sessions, repository,
     if (pathname === '/api/action') {
       const ctx = await requireSession(req);
       const body = await readJson(req, config.maxBodyBytes);
+      if (body.action === 'staff.login') {
+        throttle(req, 'login', config.authRateLimit, config.authRateWindowMs);
+      }
       const bodyToken = typeof body.staffToken === 'string' && body.staffToken ? body.staffToken : undefined;
       const staffToken = bodyToken || ctx.staffToken || undefined;
       const response = await application.handle(

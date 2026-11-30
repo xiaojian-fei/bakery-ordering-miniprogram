@@ -11,13 +11,14 @@ const OWNER_PASSWORD = 'owner-pass-123456';
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
 /** 每个测试文件启动一次独立服务，数据库与上传目录都在临时目录里。 */
-async function boot() {
+async function boot(overrides = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bakery-http-'));
   const config = loadConfig({}, {
     dbFile: path.join(dir, 'test.sqlite'),
     uploadDir: path.join(dir, 'uploads'),
     ownerPassword: OWNER_PASSWORD,
-    ownerUsername: 'owner'
+    ownerUsername: 'owner',
+    ...overrides
   });
   const instance = await createServer({ config, log: () => {} });
   await new Promise(resolve => instance.server.listen(0, '127.0.0.1', resolve));
@@ -416,5 +417,30 @@ test('网页端 HTTP：创建员工密码校验失败不残留僵尸账号，修
     const login = await helen.request('POST', '/api/login', { username: 'helen', password: 'helen-pass-1234' });
     assert.equal(login.status, 200);
     assert.equal(login.body.staffRole, 'staff');
+  } finally { await app.close(); }
+});
+
+test('网页端 HTTP：退出登录校验 JSON、伪造 PNG 头拦截与 staff.login 限流', async () => {
+  const app = await boot({ authRateLimit: 2 });
+  try {
+    const owner = new Session(app.base);
+    await owner.request('POST', '/api/login', { username: 'owner', password: OWNER_PASSWORD });
+
+    const nonJsonLogout = await owner.request('POST', '/api/logout', null, { 'Content-Type': 'text/plain' });
+    assert.equal(nonJsonLogout.status, 415);
+
+    // 仅有 0x89 0x50 但缺少完整 8 字节 PNG 签名的文件必须被拒绝
+    const partialPng = Buffer.from([0x89, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    const badPng = await owner.request('POST', '/api/upload', {
+      contentType: 'image/png', data: partialPng.toString('base64')
+    });
+    assert.equal(badPng.status, 415);
+
+    // /api/action 中的 staff.login 与 /api/login 共享限流保护（前面登录店主已占 1 次额度）
+    const r1 = await owner.action('staff.login', { password: 'wrong-pass-1' });
+    const r2 = await owner.action('staff.login', { password: 'wrong-pass-2' });
+    assert.equal(r1.status, 401);
+    assert.equal(r2.status, 429);
+    assert.equal(r2.body.error.code, 'TOO_MANY_ATTEMPTS');
   } finally { await app.close(); }
 });

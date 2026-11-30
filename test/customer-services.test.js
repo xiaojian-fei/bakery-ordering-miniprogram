@@ -163,3 +163,26 @@ test('FR-03 购物车非法数量或库存不足不写入，提交失败整体�
   await assert.rejects(cart.setLine(buyer, { productId: 'bread', quantity: 2, expectedVersion: 0, requestId: 'cart-line-001' }), /INJECTED_COMMIT_FAILURE/);
   assert.deepEqual(repository.snapshot(), before);
 });
+
+test('FR-02 商品与店铺图片路径拒绝危险协议与 CSS 注入字符', async () => {
+  const { ShopService } = require('../core/domain/shop-service');
+  const { catalog, repository, clock } = shopFixture();
+  const shop = new ShopService(repository, { clock });
+  const badPaths = [
+    'javascript:alert(1)',
+    'data:image/svg+xml,<svg onload=alert(1)>',
+    'https://evil.example.com/a.png',
+    '/uploads/0123456789abcdef0123456789abcdef.png");background:red',
+    '/uploads/../secret.png'
+  ];
+  for (let i = 0; i < badPaths.length; i += 1) {
+    await assert.rejects(catalog.save(owner, productInput({ requestId: 'bad-img-' + i, image: badPaths[i] })), code('INVALID_REQUEST'));
+    await assert.rejects(shop.save(owner, {
+      requestId: 'bad-banner-' + i, expectedVersion: 0, name: '店名', banners: [badPaths[i]],
+      shipping: { northernProvinces: ['北京'], northernThresholdCents: 8800, otherThresholdCents: 10800, northernFeeCents: 1000, otherFeeCents: 1300 }
+    }), code('INVALID_REQUEST'));
+  }
+  const validUpload = '/uploads/0123456789abcdef0123456789abcdef.png';
+  const saved = await catalog.save(owner, productInput({ requestId: 'good-img-001', image: validUpload }));
+  assert.equal(saved.image, validUpload);
+});

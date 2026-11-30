@@ -4,8 +4,13 @@ const EMOJI = Object.freeze({
   司康: '🥯', 饼干: '🍪', 吐司: '🍞', 蛋糕: '🍰', 挞派: '🥧', 面包: '🥖'
 });
 
-const thumbOf = product => (product.image && product.image.startsWith('/uploads/')
-  ? el('div', { class: 'thumb', style: `background-image:url("${product.image}")` })
+const UPLOAD_IMAGE = /^\/uploads\/[0-9a-f]{32}\.(png|jpg|webp)$/;
+
+const thumbOf = product => (product.image && UPLOAD_IMAGE.test(product.image)
+  ? el('div', { class: 'thumb' }, el('img', {
+    src: product.image, alt: product.name || '',
+    style: 'width:100%;height:100%;object-fit:cover;display:block'
+  }))
   : el('div', { class: 'thumb' }, EMOJI[product.category] || '🥐'));
 
 // 串行化加购请求：连续快速点击多个商品“加入购物车”时，依次读取最新购物车版本后再写入。
