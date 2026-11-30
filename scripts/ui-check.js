@@ -279,16 +279,49 @@ async function main() {
     check('修改密码页有三个密码输入框', passwordPage.count === 3, passwordPage.count);
     check('修改密码：错误的当前密码被拒绝', passwordPage.hasError === true, passwordPage);
 
-    // 3. 加入购物车
+    // 3. 加入购物车与连续点击并发防冲突
     const added = await evaluate(cdp, `(async () => {
-      [...document.querySelectorAll('.product button')].find(b => b.textContent === '加入购物车').click();
-      await __waitFor(() => document.querySelector('#nav a[href="#/cart"] .count'));
+      const addButtons = [...document.querySelectorAll('.product button')].filter(b => b.textContent === '加入购物车');
+      addButtons[0].click();
+      if (addButtons[1]) addButtons[1].click();
+      await __waitFor(() => {
+        const count = document.querySelector('#nav a[href="#/cart"] .count')?.textContent;
+        return Number(count) >= (addButtons[1] ? 2 : 1);
+      });
       document.querySelector('#nav a[href="#/cart"]').click();
-      await __waitFor(() => document.querySelectorAll('.line-item').length > 0);
-      return { items: document.querySelectorAll('.line-item').length, text: __text(),
-        badge: document.querySelector('#nav a[href="#/cart"] .count').textContent };
+      await __waitFor(() => document.querySelectorAll('.line-item').length >= (addButtons[1] ? 2 : 1));
+      const rows = [...document.querySelectorAll('.line-item')];
+      // 快速连续点击同一商品的 ＋/－ 与另一商品的 ＋
+      const row0Buttons = rows[0].querySelectorAll('.qty button');
+      row0Buttons[1].click();
+      row0Buttons[1].click();
+      row0Buttons[0].click();
+      if (rows[1]) {
+        const row1Buttons = rows[1].querySelectorAll('.qty button');
+        row1Buttons[1].click();
+      }
+      await __waitFor(() => {
+        const totalQty = [...document.querySelectorAll('.line-item .qty .value')]
+          .reduce((sum, node) => sum + Number(node.textContent), 0);
+        const primary = document.querySelector('#main button.primary');
+        return primary && !primary.disabled && totalQty >= (rows[1] ? 4 : 2);
+      });
+      const toastEl = document.querySelector('#toast');
+      return {
+        items: document.querySelectorAll('.line-item').length,
+        quantities: [...document.querySelectorAll('.line-item .qty .value')].map(node => Number(node.textContent)),
+        toastError: toastEl.className.includes('error') ? toastEl.textContent : '',
+        text: __text(),
+        badge: document.querySelector('#nav a[href="#/cart"] .count').textContent
+      };
     })()`);
+    const serverCart = await customer.action('cart.get');
     check('加入购物车后购物车页显示条目', added.items >= 1, added.items);
+    check('连续快速加减购物车不触发版本冲突且与服务端一致',
+      !added.toastError
+      && added.quantities.length === serverCart.items.length
+      && added.quantities.every((qty, idx) => qty === serverCart.items[idx].quantity),
+      { added, serverItems: serverCart.items });
     check('购物车显示小计与结算入口', added.text.includes('去结算'), added.text.slice(0, 120));
     check('导航购物车角标已更新', added.badge !== '', added.badge);
 

@@ -8,15 +8,22 @@ const thumbOf = product => (product.image && product.image.startsWith('/uploads/
   ? el('div', { class: 'thumb', style: `background-image:url("${product.image}")` })
   : el('div', { class: 'thumb' }, EMOJI[product.category] || '🥐'));
 
+// 串行化加购请求：连续快速点击多个商品“加入购物车”时，依次读取最新购物车版本后再写入。
+let cartMutationQueue = Promise.resolve();
+
 async function addToCart(ctx, product, amount = 1) {
-  const cart = await ctx.api.cart.get();
-  const current = cart.items.find(item => item.productId === product._id)?.quantity || 0;
-  const quantity = current + amount;
-  if (quantity > 99) throw new Error('单个商品最多 99 件');
-  await ctx.api.cart.setLine({
-    productId: product._id, quantity, expectedVersion: cart.version, requestId: requestId()
+  const task = cartMutationQueue.then(async () => {
+    const cart = await ctx.api.cart.get();
+    const current = cart.items.find(item => item.productId === product._id)?.quantity || 0;
+    const quantity = current + amount;
+    if (quantity > 99) throw new Error('单个商品最多 99 件');
+    await ctx.api.cart.setLine({
+      productId: product._id, quantity, expectedVersion: cart.version, requestId: requestId()
+    });
+    await ctx.refreshCartCount();
   });
-  await ctx.refreshCartCount();
+  cartMutationQueue = task.catch(() => {});
+  return task;
 }
 
 export async function render(ctx, mount, param, route) {
