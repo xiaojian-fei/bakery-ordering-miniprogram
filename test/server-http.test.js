@@ -359,3 +359,27 @@ test('网页端 HTTP：员工账号停用后不能登录', async () => {
     assert.equal(denied.body.error.code, 'AUTH_FAILED');
   } finally { await app.close(); }
 });
+
+test('网页端 HTTP：创建员工密码校验失败不残留僵尸账号，修正后可同用户名创建', async () => {
+  const app = await boot();
+  try {
+    const owner = new Session(app.base);
+    await owner.request('POST', '/api/login', { username: 'owner', password: OWNER_PASSWORD });
+
+    const weak = await owner.request('POST', '/api/staff', { username: 'helen', password: 'short' });
+    assert.equal(weak.status, 400);
+    assert.equal(weak.body.error.code, 'INVALID_PASSWORD');
+
+    const staffList = await owner.request('GET', '/api/staff');
+    assert.equal(staffList.body.staff.some(person => person.username === 'helen'), false, '失败创建不能留下半成品用户');
+
+    const created = await owner.request('POST', '/api/staff', { username: 'helen', password: 'helen-pass-1234' });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.staff.username, 'helen');
+
+    const helen = new Session(app.base);
+    const login = await helen.request('POST', '/api/login', { username: 'helen', password: 'helen-pass-1234' });
+    assert.equal(login.status, 200);
+    assert.equal(login.body.staffRole, 'staff');
+  } finally { await app.close(); }
+});

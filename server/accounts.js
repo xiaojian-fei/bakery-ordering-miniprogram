@@ -1,6 +1,7 @@
 'use strict';
-const { randomBytes } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const { ensure } = require('../core/domain/errors');
+const { requireRole } = require('../core/domain/auth');
 const { hashPassword, verifyPassword, MIN_LENGTH, CUSTOMER_MIN_LENGTH } = require('../core/domain/passwords');
 
 const USERNAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{2,31}$/;
@@ -175,10 +176,12 @@ class Accounts {
     return { changed: true, reauthRequired: staffAccount, revokedSessions };
   }
 
-  /** 店主创建员工账号：先建普通用户，再用既有授权与设密服务提升。 */
+  /** 店主创建员工账号：先校验密码强度并计算哈希，再在单次事务内原子创建账号与员工凭据。 */
   async createStaff(ownerActor, { username, password }) {
+    requireRole(ownerActor, ['owner']);
     requireUsername(username);
     ensure(typeof password === 'string', 'INVALID_REQUEST', '密码不能为空');
+    const passwordHash = await hashPassword(password);
     const openid = 'stf-' + randomBytes(10).toString('hex');
     const now = this.clock();
     await this.repository.transaction(async tx => {
@@ -187,11 +190,15 @@ class Accounts {
       });
       ensure(clash.length === 0, 'USERNAME_TAKEN', '该用户名已被占用');
       await tx.set('users', openid, {
-        openid, role: 'customer', active: true, authVersion: 0, username, createdAt: now
+        openid, role: 'staff', active: true, authVersion: 0, username, createdAt: now
+      });
+      await tx.set('staff_credentials', openid, {
+        passwordHash, passwordVersion: 1, failedAttempts: 0, lockedUntil: 0, createdAt: now
+      });
+      await tx.set('auth_events', 'staff-create-' + randomUUID(), {
+        openid, action: 'STAFF_CREATED', operatorOpenid: ownerActor.openid, createdAt: now
       });
     });
-    await this.staffAuth.setStaffAccess(ownerActor, openid, true);
-    await this.staffAuth.setPassword(ownerActor, openid, password);
     return { openid, username, role: 'staff' };
   }
 
