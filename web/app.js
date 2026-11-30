@@ -226,15 +226,18 @@ const ctx = {
     if (message) toast(message, 'ok');
   },
   async logout() {
-    await postJson('/api/logout', {});
-    // 先让服务端按本标签页的角色注销，再清本地角色与草稿
-    sessionStorage.removeItem(ROLE_KEY);
-    try { await storage.clearNamespace(CHECKOUT_NAMESPACE); } catch (_) { /* 存储不可用时忽略 */ }
-    state.session = { authenticated: false };
-    state.api = null;
-    state.cartCount = 0;
-    location.hash = '#/';
-    render();
+    try {
+      await postJson('/api/logout', {});
+    } finally {
+      // 先让服务端按本标签页的角色注销，再清本地角色与草稿；即使网络失败也确保本地态清理
+      sessionStorage.removeItem(ROLE_KEY);
+      try { await storage.clearNamespace(CHECKOUT_NAMESPACE); } catch (_) { /* 存储不可用时忽略 */ }
+      state.session = { authenticated: false };
+      state.api = null;
+      state.cartCount = 0;
+      location.hash = '#/';
+      render();
+    }
   }
 };
 
