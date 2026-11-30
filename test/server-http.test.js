@@ -343,20 +343,55 @@ test('网页端 HTTP：退出登录后会话与员工令牌同时失效', async 
   } finally { await app.close(); }
 });
 
-test('网页端 HTTP：员工账号停用后不能登录', async () => {
+test('网页端 HTTP：员工账号停用后仍在列表、旧会话失效且可重新启用', async () => {
   const app = await boot();
   try {
     const owner = new Session(app.base);
     await owner.request('POST', '/api/login', { username: 'owner', password: OWNER_PASSWORD });
     await owner.request('POST', '/api/staff', { username: 'grace', password: 'gracepass1234' });
 
+    // 停用前员工已登录并取得会话
+    const grace = new Session(app.base);
+    const firstLogin = await grace.request('POST', '/api/login', { username: 'grace', password: 'gracepass1234' });
+    assert.equal(firstLogin.status, 200);
+    assert.equal((await grace.action('orders.list', { manage: true })).status, 200);
+
     const disable = await owner.request('POST', '/api/staff/access', { username: 'grace', enabled: false });
     assert.equal(disable.status, 200);
+    assert.equal(disable.body.result.active, false);
+
+    // 停用后仍在员工列表中（状态为停用），否则店主无法恢复
+    const listedAfterDisable = await owner.request('GET', '/api/staff');
+    const graceRow = listedAfterDisable.body.staff.find(person => person.username === 'grace');
+    assert.ok(graceRow, '停用的员工应仍保留在员工列表中');
+    assert.equal(graceRow.active, false);
+    assert.equal(graceRow.role, 'staff');
+
+    // 停用前持有的旧会话立即失效（网页会话已被撤销，员工令牌也随 authVersion 失效）
+    assert.equal((await grace.action('orders.list', { manage: true })).status, 401);
 
     // 停用账号与密码错误返回同一状态，避免泄露账号状态
     const denied = await new Session(app.base).request('POST', '/api/login', { username: 'grace', password: 'gracepass1234' });
     assert.equal(denied.status, 401);
     assert.equal(denied.body.error.code, 'AUTH_FAILED');
+
+    // 重新启用后可重新登录，且停用前的旧会话依然失效
+    const reenable = await owner.request('POST', '/api/staff/access', { username: 'grace', enabled: true });
+    assert.equal(reenable.status, 200);
+    assert.equal(reenable.body.result.active, true);
+    assert.equal((await grace.action('orders.list', { manage: true })).status, 401, '停用前的旧会话不能复活');
+
+    const freshGrace = new Session(app.base);
+    const secondLogin = await freshGrace.request('POST', '/api/login', { username: 'grace', password: 'gracepass1234' });
+    assert.equal(secondLogin.status, 200);
+    assert.equal(secondLogin.body.staffRole, 'staff');
+    assert.equal((await freshGrace.action('orders.list', { manage: true })).status, 200);
+
+    // 非布尔启用标记与停用店主账号均被拒绝
+    const badFlag = await owner.request('POST', '/api/staff/access', { username: 'grace', enabled: 'false' });
+    assert.equal(badFlag.status, 400);
+    const protectOwner = await owner.request('POST', '/api/staff/access', { username: 'owner', enabled: false });
+    assert.equal(protectOwner.body.error.code, 'OWNER_ACCOUNT_PROTECTED');
   } finally { await app.close(); }
 });
 

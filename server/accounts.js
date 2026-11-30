@@ -213,11 +213,40 @@ class Accounts {
     }));
   }
 
+  /**
+   * 启停员工账号：保留员工角色（仍在员工列表可见，可重新启用），
+   * 通过切换 active 与递增 authVersion 立即作废停用前的员工会话与网页会话。
+   */
   async setStaffAccess(ownerActor, { username, enabled }) {
+    requireRole(ownerActor, ['owner']);
     requireUsername(username);
-    const user = await this.findByUsername(username);
-    ensure(user && STAFF_ROLES.includes(user.role), 'INVALID_STAFF', '找不到该员工账号');
-    return this.staffAuth.setStaffAccess(ownerActor, user.openid, enabled === true);
+    ensure(typeof enabled === 'boolean', 'INVALID_REQUEST', '员工启用状态必须是布尔值');
+    const result = await this.repository.transaction(async tx => {
+      const rows = await tx.query('users', {
+        filters: [{ field: 'username', value: username }],
+        orderBy: [{ field: '_id', direction: 'asc' }], limit: 1
+      });
+      const user = rows[0] || null;
+      ensure(user && STAFF_ROLES.includes(user.role), 'INVALID_STAFF', '找不到该员工账号');
+      ensure(user.openid !== ownerActor.openid && user.role !== 'owner',
+        'OWNER_ACCOUNT_PROTECTED', '不能通过员工管理入口停用店主账号');
+      if (user.active === enabled) {
+        return { openid: user.openid, role: user.role, active: user.active, changed: false };
+      }
+      const now = this.clock();
+      const authVersion = (user.authVersion ?? 0) + 1;
+      ensure(Number.isSafeInteger(authVersion) && authVersion >= 1, 'INVALID_STAFF', '授权版本不合法');
+      await tx.set('users', user.openid, { ...user, active: enabled, authVersion, updatedAt: now });
+      await tx.set('auth_events', 'staff-access-' + randomUUID(), {
+        openid: user.openid,
+        action: enabled ? 'STAFF_ENABLED' : 'STAFF_DISABLED',
+        operatorOpenid: ownerActor.openid,
+        createdAt: now
+      });
+      return { openid: user.openid, role: user.role, active: enabled, changed: true };
+    });
+    if (!enabled) await this.sessions.revokeAllFor(result.openid);
+    return { role: result.role, active: result.active, changed: result.changed };
   }
 
   /** 仅供 HTTP 层把员工令牌解析成可信 actor；未通过校验时抛出。 */
