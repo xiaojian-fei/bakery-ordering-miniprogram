@@ -72,9 +72,27 @@ class AfterSaleService {
       ensure(['REQUESTED', 'APPROVED', 'REJECTED', 'REFUNDED'].includes(input.status), 'INVALID_REQUEST', '售后状态不合法');
       filters.push({ field: 'status', value: input.status });
     }
-    return this.repository.transaction(tx => page(tx, 'after_sales', { filters,
-      scope: input.manage === true ? actor.openid + ':owner' : actor.openid,
-      cursor: input.cursor, limit: input.limit }));
+    return this.repository.transaction(async tx => {
+      const result = await page(tx, 'after_sales', { filters,
+        scope: input.manage === true ? actor.openid + ':owner' : actor.openid,
+        cursor: input.cursor, limit: input.limit });
+      if (input.manage !== true || result.items.length === 0) return result;
+
+      // 按本页申请关联订单，售后申请时间与订单创建时间可能相隔很久。
+      const orderIds = [...new Set(result.items.map(record => record.orderId))];
+      const orders = await tx.query('orders', {
+        filters: [{ field: '_id', op: 'in', value: orderIds }], limit: orderIds.length
+      });
+      const byId = new Map(orders.map(order => [order._id, order]));
+      for (const record of result.items) {
+        const order = byId.get(record.orderId);
+        record.orderSummary = order && order.ownerOpenid === record.ownerOpenid ? {
+          status: order.status, version: order.version, totalCents: order.amounts.totalCents,
+          items: order.items.map(({ name, quantity }) => ({ name, quantity }))
+        } : null;
+      }
+      return result;
+    });
   }
 }
 

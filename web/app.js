@@ -9,7 +9,7 @@ import * as passwordView from './views/password.js';
 import { el, clear, toast, errorToast, apiError } from './ui.js';
 import { createBrowserStorage } from './storage.js';
 
-const state = { session: null, api: null, cartCount: 0, loading: false };
+const state = { session: null, api: null, cartCount: 0 };
 const CHECKOUT_NAMESPACE = 'bakery.checkout.v1';
 const ROLE_KEY = 'bakery.activeRole';
 
@@ -278,7 +278,10 @@ function renderNav() {
 }
 
 async function render() {
-  const mount = document.getElementById('main');
+  // 每次导航使用独立的挂载点，上一页迟到的响应只能更新已移除的节点。
+  const previous = document.getElementById('main');
+  const mount = previous.cloneNode(false);
+  previous.replaceWith(mount);
   const route = matchRoute();
   renderNav();
 
@@ -303,9 +306,7 @@ async function render() {
     location.hash = '#/';
     return;
   }
-  if (state.loading) return;
-  state.loading = true;
-  clear(mount).appendChild(el('p', { class: 'loading' }, '加载中…'));
+  mount.appendChild(el('p', { class: 'loading' }, '加载中…'));
   try {
     await route.view.render(ctx, mount, route.param, route.route);
   } catch (error) {
@@ -313,8 +314,6 @@ async function render() {
       el('h2', {}, '页面加载失败'),
       el('p', { class: 'desc' }, error && error.message ? error.message : '请稍后重试'),
       el('button', { class: 'primary', onclick: () => render() }, '重试')));
-  } finally {
-    state.loading = false;
   }
 }
 

@@ -279,6 +279,39 @@ async function main() {
     check('修改密码页有三个密码输入框', passwordPage.count === 3, passwordPage.count);
     check('修改密码：错误的当前密码被拒绝', passwordPage.hasError === true, passwordPage);
 
+    // 在购物车请求尚未返回时切页，随后释放旧响应。
+    const switched = await evaluate(cdp, `(async () => {
+      const originalFetch = window.fetch;
+      let release;
+      const pending = new Promise(resolve => { release = resolve; });
+      let waiting = false;
+      window.fetch = async (url, options) => {
+        const response = await originalFetch(url, options);
+        if (options?.body?.includes('"cart.get"')) {
+          waiting = true;
+          await pending;
+        }
+        return response;
+      };
+      try {
+        location.hash = '#/cart';
+        await __waitFor(() => waiting);
+        location.hash = '#/orders';
+        await __waitFor(() => document.querySelector('#nav a.active')?.textContent === '我的订单');
+        release();
+        await __waitFor(() => document.querySelector('#main h1')?.textContent === '我的订单');
+        return location.hash;
+      } finally {
+        release();
+        window.fetch = originalFetch;
+      }
+    })()`);
+    check('购物车响应迟到时仍展示最后选择的订单页', switched === '#/orders', switched);
+    await evaluate(cdp, `(async () => {
+      location.hash = '#/';
+      await __waitFor(() => document.querySelector('.product'));
+    })()`);
+
     // 3. 加入购物车与连续点击并发防冲突
     const added = await evaluate(cdp, `(async () => {
       const addButtons = [...document.querySelectorAll('.product button')].filter(b => b.textContent === '加入购物车');
@@ -378,6 +411,29 @@ async function main() {
       [...document.querySelectorAll('.product button')].find(b => b.textContent === '加入购物车').click();
       await __waitFor(() => document.querySelector('#nav a[href="#/cart"] .count'));
     })()`);
+    // 另一页面改了购物车，原页提交的订单仍应成功，且不能清掉新数量。
+    await evaluate(cdp, `(async () => {
+      location.hash = '#/checkout';
+      await __waitFor(() => document.querySelector('.summary .total'));
+    })()`);
+    const beforeEdit = await customer.action('cart.get');
+    const edited = await customer.action('cart.setLine', {
+      productId: beforeEdit.items[0].productId, quantity: 2,
+      expectedVersion: beforeEdit.version, requestId: 'ui-edit-' + Date.now()
+    });
+    const placed = await evaluate(cdp, `(async () => {
+      const submit = document.querySelector('#main button.primary');
+      submit.click();
+      submit.click();
+      await __waitFor(() => location.hash.startsWith('#/order/') && /订单详情/.test(__text()));
+      return location.hash.slice('#/order/'.length);
+    })()`);
+    const preserved = await customer.action('cart.get');
+    const pendingOrders = await customer.action('orders.list', { status: 'PENDING_PAYMENT' });
+    check('购物车更新后仍只创建一单，并保留另一页的修改',
+      pendingOrders.items.length === 1 && pendingOrders.items[0]._id === placed
+      && preserved.version === edited.version && preserved.items[0]?.quantity === 2, placed);
+
     const draft = await buildDraft(customer, openid);
     const injected = await evaluate(cdp, `(async () => {
       localStorage.setItem(${JSON.stringify(NAMESPACE + ':' + openid)}, ${JSON.stringify(JSON.stringify(draft))});
