@@ -113,7 +113,7 @@ function createCheckoutRecovery({ client, storage, subjectId, namespace = 'baker
       getRecoveryStatus: () => ({ state: latestState, storageWarning }) });
   }
   return Object.freeze({
-    prepare: input => exclusive(async () => {
+    prepare: (input, { confirmedQuote } = {}) => exclusive(async () => {
       await sameSubject();
       const selected = selection(input);
       const previous = await read();
@@ -123,8 +123,17 @@ function createCheckoutRecovery({ client, storage, subjectId, namespace = 'baker
       }
       if (unresolved(previous)) throw new TradeApiError('CHECKOUT_RECOVERY_REQUIRED');
       const prepared = await client.prepareCheckout(selected);
+      const quote = quoteView(prepared.quote);
+      // 只有顾客看到的报价可以成为待提交草稿，避免重试时悄悄接受新价格。
+      if (confirmedQuote) {
+        const shown = quoteView(confirmedQuote);
+        if (shown.totalCents !== quote.totalCents || shown.shippingCents !== quote.shippingCents
+          || JSON.stringify(shown.items) !== JSON.stringify(quote.items)) {
+          throw new TradeApiError('PRICE_CHANGED');
+        }
+      }
       const record = { schemaVersion: 1, subjectId, state: 'PREPARED', payload: {
-        ...selected, expectedTotalCents: prepared.quote.totalCents }, quote: quoteView(prepared.quote), orderId: null };
+        ...selected, expectedTotalCents: quote.totalCents }, quote, orderId: null };
       await write(record);
       return attemptFor(record, false);
     }),

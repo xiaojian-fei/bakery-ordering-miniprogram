@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { createCheckoutRecovery } = require('../shared/checkout-recovery');
 const { createTradeClient } = require('../shared/trade-client');
 const { createApplication } = require('../core/application');
-const { shopFixture } = require('./support/shop-fixture');
+const { shopFixture, buyer } = require('./support/shop-fixture');
 
 const input = (change = {}) => ({ requestId: 'recovery-checkout-001', deliveryType: 'pickup',
   items: [{ productId: 'bread', quantity: 2 }], ...change });
@@ -93,6 +93,22 @@ test('结算恢复：确认成功的记录刷新后只查最新订单，不再�
   const latest = await (await recover().restore()).submit();
   assert.equal(latest.paymentStatus, 'PAID');
   assert.equal(seen.filter(row => row.action === 'orders.create').length, before);
+});
+
+test('结算恢复：页面展示后调价，未经顾客再次确认不保存新报价或创建订单', async () => {
+  const { recover, repository, orders, seen } = fixture();
+  const recovery = recover();
+  const shown = await orders.quote(buyer, input());
+  await repository.transaction(async tx => {
+    const bread = await tx.get('products', 'bread');
+    await tx.set('products', 'bread', { ...bread, priceCents: 1500 });
+  });
+  await assert.rejects(recovery.prepare(input(), { confirmedQuote: shown }), { code: 'PRICE_CHANGED' });
+  assert.equal(await recovery.inspect(), null);
+  assert.equal(seen.some(request => request.action === 'orders.create'), false);
+  const updated = await orders.quote(buyer, input());
+  const draft = await recovery.prepare(input(), { confirmedQuote: updated });
+  assert.equal((await draft.submit()).amounts.totalCents, 3000);
 });
 
 test('结算恢复：调价不自动接受新金额，旧报价拒绝后需人工准备新意图', async () => {

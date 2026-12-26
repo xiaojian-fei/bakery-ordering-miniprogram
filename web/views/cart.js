@@ -168,12 +168,17 @@ async function checkout(ctx, mount) {
 
   const summaryBox = el('div', { class: 'summary' });
   const addressBox = el('div', {});
-  const submit = el('button', { class: 'primary' }, '提交订单');
+  const submit = el('button', { class: 'primary', disabled: true }, '提交订单');
+  let displayedQuote = null;
+  let quoteSequence = 0;
   // 存在未确认草稿时锁定提交；报价完成后不能把它重新解禁。
   let submitLocked = false;
   const remark = el('textarea', { placeholder: '备注（选填，最多 200 字）' });
 
   const quote = async () => {
+    const sequence = ++quoteSequence;
+    displayedQuote = null;
+    submit.disabled = true;
     clear(summaryBox).appendChild(el('div', {}, el('span', {}, '计算中…'), el('span', {}, '')));
     try {
       const data = await ctx.api.orders.quote({
@@ -181,6 +186,7 @@ async function checkout(ctx, mount) {
         deliveryType,
         ...(deliveryType === 'delivery' ? { addressId } : {})
       });
+      if (sequence !== quoteSequence) return;
       clear(summaryBox);
       for (const line of data.items) {
         summaryBox.appendChild(el('div', {},
@@ -190,8 +196,10 @@ async function checkout(ctx, mount) {
         el('span', {}, data.shippingCents > 0 ? money(data.shippingCents) : '包邮')));
       summaryBox.appendChild(el('div', { class: 'total' },
         el('span', {}, '应付总额'), el('span', {}, money(data.totalCents))));
+      displayedQuote = data;
       submit.disabled = submitLocked;
     } catch (error) {
+      if (sequence !== quoteSequence) return;
       clear(summaryBox).appendChild(el('div', {}, el('span', {}, error.message || '报价失败'), el('span', {}, '')));
       submit.disabled = true;
     }
@@ -228,35 +236,55 @@ async function checkout(ctx, mount) {
     }), value === 'delivery' ? '配送' : '到店自取');
 
   submit.addEventListener('click', async () => {
-    if (submit.disabled) return;
+    if (submit.disabled || !displayedQuote) return;
     if (deliveryType === 'delivery' && !addressId) { toast('请选择收货地址', 'error'); return; }
     submit.disabled = true;
     submit.textContent = '提交中…';
+    const controls = mount.querySelectorAll('input[name="delivery"], select, textarea');
+    for (const control of controls) control.disabled = true;
     const recovery = ctx.recovery().checkout;
+    const api = ctx.api;
+    let order;
     try {
       // 先落草稿再发送：断网或关闭页面后可用同一 requestId 找回，不会重复下单。
       const attempt = await recovery.prepare({
         requestId: requestId(), items, deliveryType,
         ...(deliveryType === 'delivery' ? { addressId } : {}),
         ...(remark.value.trim() ? { remark: remark.value.trim() } : {})
-      });
-      const order = await attempt.submit();
-      const status = attempt.getRecoveryStatus();
-      try { await recovery.discard({ confirmedOrderId: order._id }); } catch (_) { /* 草稿残留不阻塞下单结果 */ }
-      await ctx.api.cart.clear({ expectedVersion: cartData.version, requestId: requestId() });
-      await ctx.refreshCartCount();
-      toast(status.storageWarning ? '下单成功；本机草稿未能自动清除，请稍后手动清理' : '下单成功，请在 15 分钟内完成支付',
-        status.storageWarning ? 'error' : 'ok');
-      ctx.navigate('#/order/' + order._id);
+      }, { confirmedQuote: displayedQuote });
+      order = await attempt.submit();
     } catch (error) {
+      if (!mount.isConnected) return;
       errorToast(error);
-      submit.disabled = false;
-      submit.textContent = '提交订单';
-      // 结果不明或存在待确认草稿时，刷新出找回入口，避免用户以为没下成功而重复提交。
       if (error.code === 'CHECKOUT_RECOVERY_REQUIRED' || error.uncertain === true) {
-        setTimeout(() => checkout(ctx, mount), 800);
+        return checkout(ctx, mount);
       }
+      for (const control of controls) control.disabled = false;
+      submit.textContent = '提交订单';
+      if (error.code === 'PRICE_CHANGED') return quote();
+      submit.disabled = false;
+      return;
     }
+
+    // 订单已经创建。购物车被其他页面改动时保留新内容，清理失败也不能再次开放提交。
+    let message = '下单成功，请在 15 分钟内完成支付';
+    try {
+      await api.cart.clear({ expectedVersion: cartData.version, requestId: requestId() });
+    } catch (error) {
+      message = error.code === 'VERSION_CONFLICT'
+        ? '下单成功，购物车有新改动，已保留'
+        : '下单成功，购物车清理结果未确认，请核对购物车';
+    }
+    try {
+      await recovery.discard({ confirmedOrderId: order._id });
+    } catch (_) {
+      message += '。本机结算草稿未清除，请稍后核对';
+    }
+    if (ctx.api !== api) return;
+    await ctx.refreshCartCount();
+    if (!mount.isConnected) return;
+    toast(message, 'ok');
+    ctx.navigate('#/order/' + order._id);
   });
 
   clear(mount);
