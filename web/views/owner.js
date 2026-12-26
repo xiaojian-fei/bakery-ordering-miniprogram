@@ -259,29 +259,29 @@ async function shop(ctx, mount) {
 
 const AFTER_SALE_TEXT = { REQUESTED: '待审核', APPROVED: '已通过待退款', REJECTED: '已驳回', REFUNDED: '已退款' };
 
-async function afterSales(ctx, mount) {
-  mount.appendChild(el('p', { class: 'loading' }, '加载中…'));
-  let list;
-  let orders;
+async function afterSales(ctx, mount, cursors = [null]) {
+  const reload = () => afterSales(ctx, mount, cursors);
+  clear(mount).appendChild(el('p', { class: 'loading' }, '加载中…'));
+  let page;
   try {
-    list = (await ctx.api.afterSales.list({ manage: true, limit: 50 })).items;
-    orders = (await ctx.api.orders.list({ manage: true, limit: 50 })).items;
+    page = await ctx.api.afterSales.list({ manage: true, limit: 50, cursor: cursors.at(-1) });
   } catch (error) {
-    clear(mount).appendChild(el('div', { class: 'card' }, el('p', {}, error.message || '加载失败')));
+    clear(mount).appendChild(el('div', { class: 'card' },
+      el('p', {}, error.message || '加载失败'), el('button', { onclick: reload }, '重试')));
     return;
   }
-  const orderById = new Map(orders.map(order => [order._id, order]));
   clear(mount);
-  if (list.length === 0) {
+  if (page.items.length === 0) {
     mount.appendChild(el('div', { class: 'card' }, empty('暂无售后申请。')));
-    return;
   }
 
-  for (const record of list) {
-    const order = orderById.get(record.orderId);
+  for (const record of page.items) {
+    const order = record.orderSummary;
     const actions = el('div', { class: 'actions', style: 'margin-top:12px' });
 
-    if (record.status === 'REQUESTED') {
+    if (!order) {
+      actions.appendChild(el('p', { class: 'desc' }, '关联订单异常，请核对订单记录。'));
+    } else if (record.status === 'REQUESTED') {
       const note = el('input', { placeholder: '审核说明（必填）', style: 'max-width:280px' });
       const approve = el('button', { class: 'primary' }, '通过');
       const reject = el('button', { class: 'danger' }, '驳回');
@@ -296,7 +296,7 @@ async function afterSales(ctx, mount) {
           } });
           await recovery.submit();
           toast('审核已提交', 'ok');
-          await afterSales(ctx, mount);
+          if (mount.contains(actions)) await reload();
         } catch (error) {
           errorToast(error);
           approve.disabled = false; reject.disabled = false;
@@ -307,13 +307,10 @@ async function afterSales(ctx, mount) {
       actions.appendChild(note);
       actions.appendChild(approve);
       actions.appendChild(reject);
-    }
-
-    if (record.status === 'APPROVED') {
+    } else if (record.status === 'APPROVED') {
       const refund = el('button', { class: 'primary' }, '执行退款');
       refund.addEventListener('click', async () => {
-        if (!order) { toast('请刷新后重试（订单不在当前列表）', 'error'); return; }
-        const ok = await askConfirm('确认对订单 ' + order._id + ' 执行整单退款？金额 ' + money(order.amounts.totalCents) + '。',
+        const ok = await askConfirm('确认对订单 ' + record.orderId + ' 执行整单退款？金额 ' + money(order.totalCents) + '。',
           { confirmText: '确认退款' });
         if (!ok) return;
         refund.disabled = true;
@@ -321,7 +318,7 @@ async function afterSales(ctx, mount) {
           // 退款保持带乐观锁的直连调用：服务端按 afterSaleId 幂等，重复点击不会重复退款。
           await ctx.api.refunds.executeApproved({ afterSaleId: record._id, expectedOrderVersion: order.version });
           toast('退款已完成（模拟）', 'ok');
-          await afterSales(ctx, mount);
+          if (mount.contains(actions)) await reload();
         } catch (error) {
           errorToast(error);
           refund.disabled = false;
@@ -336,7 +333,7 @@ async function afterSales(ctx, mount) {
           el('div', { class: 'name' }, order ? order.items.map(item => item.name + ' × ' + item.quantity).join('、') : record.orderId),
           el('div', { class: 'desc', style: 'color:#8a7a68;font-size:13px' },
             '申请时间 ' + formatTime(record.createdAt), '　订单金额 ',
-            order ? money(order.amounts.totalCents) : '—'),
+            order ? money(order.totalCents) : '—'),
           el('div', { style: 'margin-top:6px' }, '原因：', record.reason),
           record.reviewReason ? el('div', { class: 'desc' }, '审核说明：', record.reviewReason) : null),
         el('div', {},
@@ -344,29 +341,49 @@ async function afterSales(ctx, mount) {
           order ? el('div', { style: 'margin-top:6px' }, statusBadge(order.status)) : null)),
       actions));
   }
+  if (cursors.length > 1 || page.nextCursor) {
+    mount.appendChild(el('div', { class: 'actions', style: 'justify-content:center' },
+      el('button', { disabled: cursors.length === 1,
+        onclick: () => afterSales(ctx, mount, cursors.slice(0, -1)) }, '上一页'),
+      el('span', {}, '第 ' + cursors.length + ' 页'),
+      el('button', { disabled: !page.nextCursor,
+        onclick: () => afterSales(ctx, mount, [...cursors, page.nextCursor]) }, '下一页')));
+  }
 }
 
 /* ---------------- 经营统计 ---------------- */
 
+export function defaultStatisticsDates(today = new Date()) {
+  const start = new Date(today);
+  start.setDate(start.getDate() - 6);
+  return { start: formatTime(start.getTime()).slice(0, 10), end: formatTime(today.getTime()).slice(0, 10) };
+}
+
+export function statisticsRange(start, end) {
+  // 日期输入和查询边界均取本地日历日，结束边界为所选结束日期的次日零时。
+  const startAt = new Date(start + 'T00:00:00').getTime();
+  const nextDay = new Date(end + 'T00:00:00');
+  const endAt = nextDay.setDate(nextDay.getDate() + 1);
+  if (!Number.isFinite(startAt) || !Number.isFinite(endAt) || startAt < 0 || endAt <= startAt) {
+    throw new Error('请选择有效的日期范围');
+  }
+  if (endAt - startAt > 31 * 86400000) throw new Error('统计范围不能超过 31 天');
+  return { startAt, endAt };
+}
+
 async function statistics(ctx, mount) {
-  const today = new Date();
-  const iso = date => date.toISOString().slice(0, 10);
-  const startInput = el('input', { type: 'date', value: iso(new Date(today.getTime() - 6 * 86400000)) });
-  const endInput = el('input', { type: 'date', value: iso(today) });
+  const dates = defaultStatisticsDates();
+  const startInput = el('input', { type: 'date', value: dates.start });
+  const endInput = el('input', { type: 'date', value: dates.end });
   const box = el('div', {});
   const run = el('button', { class: 'primary' }, '查询');
 
   const query = async () => {
-    const startAt = new Date(startInput.value + 'T00:00:00').getTime();
-    const endAt = new Date(endInput.value + 'T00:00:00').getTime() + 86400000;
-    if (!Number.isFinite(startAt) || !Number.isFinite(endAt) || endAt <= startAt) {
-      toast('请选择有效的日期范围', 'error');
-      return;
-    }
-    clear(box).appendChild(el('p', { class: 'loading' }, '查询中…'));
     let data;
     try {
-      data = await ctx.api.statistics.summary({ startAt, endAt });
+      const range = statisticsRange(startInput.value, endInput.value);
+      clear(box).appendChild(el('p', { class: 'loading' }, '查询中…'));
+      data = await ctx.api.statistics.summary(range);
     } catch (error) {
       clear(box).appendChild(el('div', { class: 'card' }, el('p', {}, error.message || '查询失败')));
       return;

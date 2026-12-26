@@ -171,12 +171,15 @@ async function detail(ctx, mount, orderId) {
         el('span', {}, order.amounts.shippingCents > 0 ? money(order.amounts.shippingCents) : '包邮')),
       el('div', { class: 'total' }, el('span', {}, '实付'), el('span', {}, money(order.amounts.totalCents))))));
 
+  const shipment = order.deliveryType === 'delivery' ? order.fulfillment : null;
   mount.appendChild(el('div', { class: 'card' },
     el('h2', {}, '履约信息'),
     el('div', { class: 'grid two' },
-      el('div', {},
+      el('div', { style: 'overflow-wrap:anywhere' },
         el('p', {}, '方式：', DELIVERY_TEXT[order.deliveryType] || order.deliveryType),
         el('p', {}, '下单：', formatTime(order.createdAt)),
+        shipment?.carrier ? el('p', {}, '承运方：', shipment.carrier) : null,
+        shipment?.trackingNo ? el('p', {}, '运单号：', shipment.trackingNo) : null,
         order.remark ? el('p', {}, '备注：', order.remark) : null,
         pickupCode ? el('p', {}, '自取核销码：', el('strong', { style: 'letter-spacing:2px' }, pickupCode)) : null),
       el('div', {},
